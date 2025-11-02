@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
+        /* All your existing CSS styles remain the same */
         :root {
             --primary: #00ffe5;
             --primary-dark: #00b3a0;
@@ -602,6 +603,43 @@
             height: 200px;
             position: relative;
         }
+
+        /* Notification permission banner */
+        .notification-banner {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            background: var(--dark-card);
+            padding: 15px;
+            border-radius: 10px;
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.3);
+            z-index: 1001;
+            max-width: 300px;
+            display: none;
+        }
+
+        body.light .notification-banner {
+            background: var(--light-card);
+        }
+
+        .notification-banner.show {
+            display: block;
+            animation: slideIn 0.5s ease-out;
+        }
+
+        @keyframes slideIn {
+            from { transform: translateX(100%); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
+        }
+
+        .notification-banner p {
+            margin-bottom: 10px;
+        }
+
+        .notification-banner-buttons {
+            display: flex;
+            gap: 10px;
+        }
     </style>
 </head>
 <body>
@@ -613,8 +651,18 @@
                 <button onclick="showModal('settingsModal')"><i class="fas fa-cog"></i> Settings</button>
                 <button onclick="exportData()"><i class="fas fa-download"></i> Export</button>
                 <button onclick="importData()"><i class="fas fa-upload"></i> Import</button>
+                <button onclick="requestNotificationPermission()"><i class="fas fa-bell"></i> Notifications</button>
             </div>
         </header>
+
+        <!-- Notification Permission Banner -->
+        <div id="notificationBanner" class="notification-banner">
+            <p>Allow notifications to get task reminders even when the browser is closed?</p>
+            <div class="notification-banner-buttons">
+                <button onclick="allowNotifications()">Allow</button>
+                <button onclick="dismissNotificationBanner()" class="secondary">Dismiss</button>
+            </div>
+        </div>
 
         <div class="dashboard">
             <div class="card">
@@ -756,6 +804,10 @@
                     <input type="checkbox" id="soundNotifications" checked>
                     Sound alerts
                 </label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 10px 0;">
+                    <input type="checkbox" id="browserNotifications" checked>
+                    Browser notifications
+                </label>
             </div>
             
             <div style="margin: 20px 0;">
@@ -807,6 +859,7 @@
             taskNotifications: true,
             breakNotifications: true,
             soundNotifications: true,
+            browserNotifications: true,
             workDuration: 25,
             breakDuration: 5
         };
@@ -842,6 +895,9 @@
         // Chart variables
         let weeklyChart, monthlyChart;
 
+        // Service Worker for background notifications
+        let serviceWorkerRegistration = null;
+
         // Initialize the app
         initializeApp();
 
@@ -856,6 +912,139 @@
             loadNotes();
             updateStopwatchDisplay();
             updatePomodoroDisplay();
+            
+            // Check notification permission on startup
+            checkNotificationPermission();
+            
+            // Register service worker for background notifications
+            registerServiceWorker();
+        }
+
+        // Notification System Functions
+        function checkNotificationPermission() {
+            if (!('Notification' in window)) {
+                console.log('This browser does not support notifications');
+                return;
+            }
+            
+            if (Notification.permission === 'default' && settings.browserNotifications) {
+                // Show notification banner if permission hasn't been requested yet
+                setTimeout(() => {
+                    document.getElementById('notificationBanner').classList.add('show');
+                }, 3000);
+            }
+        }
+
+        function requestNotificationPermission() {
+            if (!('Notification' in window)) {
+                alert('This browser does not support notifications');
+                return;
+            }
+            
+            Notification.requestPermission().then(permission => {
+                if (permission === 'granted') {
+                    teacher('Notifications enabled! You will now get task reminders.');
+                    // Show a test notification
+                    showNotification('Routine Tracker', 'Notifications are now enabled! You will receive task reminders.');
+                } else if (permission === 'denied') {
+                    teacher('Notifications blocked. You can enable them in browser settings.');
+                }
+            });
+        }
+
+        function allowNotifications() {
+            dismissNotificationBanner();
+            requestNotificationPermission();
+        }
+
+        function dismissNotificationBanner() {
+            document.getElementById('notificationBanner').classList.remove('show');
+        }
+
+        function showNotification(title, body, task = null) {
+            if (!settings.browserNotifications || Notification.permission !== 'granted') {
+                return;
+            }
+            
+            const options = {
+                body: body,
+                icon: '/icon.png', // You can add an icon for your app
+                badge: '/badge.png',
+                tag: 'routine-tracker',
+                requireInteraction: true,
+                actions: [
+                    {
+                        action: 'complete',
+                        title: 'Mark Complete'
+                    },
+                    {
+                        action: 'snooze',
+                        title: 'Snooze 5 min'
+                    }
+                ]
+            };
+            
+            const notification = new Notification(title, options);
+            
+            notification.onclick = function() {
+                window.focus();
+                notification.close();
+            };
+            
+            notification.onclose = function() {
+                console.log('Notification closed');
+            };
+            
+            // Handle action buttons
+            if ('actions' in Notification.prototype) {
+                notification.addEventListener('click', event => {
+                    if (event.action === 'complete' && task) {
+                        // Find and mark the task as complete
+                        const taskIndex = schedule.findIndex(t => t.text === task.text && t.time === task.time);
+                        if (taskIndex !== -1) {
+                            markDone(taskIndex);
+                        }
+                    } else if (event.action === 'snooze' && task) {
+                        // Snooze the task for 5 minutes
+                        const now = new Date();
+                        const [hours, minutes] = task.time.split(':');
+                        const taskTime = new Date();
+                        taskTime.setHours(parseInt(hours), parseInt(minutes), 0, 0);
+                        
+                        // Add 5 minutes
+                        taskTime.setMinutes(taskTime.getMinutes() + 5);
+                        
+                        // Update the task time
+                        schedule = schedule.map(t => {
+                            if (t.text === task.text && t.time === task.time) {
+                                return {
+                                    ...t,
+                                    time: `${taskTime.getHours().toString().padStart(2, '0')}:${taskTime.getMinutes().toString().padStart(2, '0')}`,
+                                    alerted: false
+                                };
+                            }
+                            return t;
+                        });
+                        
+                        renderSchedule();
+                        teacher(`Task "${task.text}" snoozed for 5 minutes`);
+                    }
+                });
+            }
+            
+            return notification;
+        }
+
+        // Service Worker Registration for Background Notifications
+        function registerServiceWorker() {
+            if ('serviceWorker' in navigator && 'PushManager' in window) {
+                navigator.serviceWorker.register('/sw.js').then(registration => {
+                    console.log('Service Worker registered successfully');
+                    serviceWorkerRegistration = registration;
+                }).catch(error => {
+                    console.log('Service Worker registration failed:', error);
+                });
+            }
         }
 
         // Task management functions
@@ -1022,6 +1211,11 @@
                 if (settings.soundNotifications) {
                     completeSound.play();
                 }
+                
+                // Show notification for achievement
+                if (settings.browserNotifications && Notification.permission === 'granted') {
+                    showNotification('Achievement Unlocked!', `You've unlocked: ${achievements[index].name}`);
+                }
             }
         }
 
@@ -1117,6 +1311,11 @@
                             teacher("Break time is over! Back to work 💪");
                             pomodoroSeconds = settings.workDuration * 60;
                             isBreakTime = false;
+                            
+                            // Show notification for break end
+                            if (settings.browserNotifications && Notification.permission === 'granted') {
+                                showNotification('Break Time Over', 'Time to get back to work!');
+                            }
                         } else {
                             teacher("Time for a break! Relax for a bit 😌");
                             pomodoroSeconds = settings.breakDuration * 60;
@@ -1126,6 +1325,11 @@
                             stats.focusTime += settings.workDuration;
                             localStorage.setItem("statsData", JSON.stringify(stats));
                             updateStats();
+                            
+                            // Show notification for break start
+                            if (settings.browserNotifications && Notification.permission === 'granted') {
+                                showNotification('Break Time!', `Take a ${settings.breakDuration} minute break`);
+                            }
                         }
                         updatePomodoroDisplay();
                         
@@ -1364,6 +1568,7 @@
             document.getElementById('taskNotifications').checked = settings.taskNotifications;
             document.getElementById('breakNotifications').checked = settings.breakNotifications;
             document.getElementById('soundNotifications').checked = settings.soundNotifications;
+            document.getElementById('browserNotifications').checked = settings.browserNotifications;
             document.getElementById('workDuration').value = settings.workDuration;
             document.getElementById('breakDuration').value = settings.breakDuration;
             
@@ -1376,6 +1581,7 @@
             settings.taskNotifications = document.getElementById('taskNotifications').checked;
             settings.breakNotifications = document.getElementById('breakNotifications').checked;
             settings.soundNotifications = document.getElementById('soundNotifications').checked;
+            settings.browserNotifications = document.getElementById('browserNotifications').checked;
             settings.workDuration = parseInt(document.getElementById('workDuration').value);
             settings.breakDuration = parseInt(document.getElementById('breakDuration').value);
             
@@ -1504,7 +1710,7 @@
             input.click();
         }
 
-        // Task alerts
+        // Task alerts with notifications
         setInterval(() => {
             if (!settings.taskNotifications) return;
             
@@ -1516,7 +1722,15 @@
                     if (settings.soundNotifications) {
                         alertSound.play();
                     }
-                    teacher(`Time for ${task.text}! You got this!`);
+                    
+                    const message = `Time for ${task.text}! You got this!`;
+                    teacher(message);
+                    
+                    // Show browser notification
+                    if (settings.browserNotifications && Notification.permission === 'granted') {
+                        showNotification('Task Reminder', `It's time to: ${task.text}`, task);
+                    }
+                    
                     task.alerted = true;
                     localStorage.setItem("scheduleData", JSON.stringify(schedule));
                 }
